@@ -15,6 +15,12 @@
 #include "IO.h"
 
 // ---------------------------------------------------------------------------
+//  Constants
+// ---------------------------------------------------------------------------
+
+const uint8_t INTERRUPT_MISSED_THRESHOLD = 8U;
+
+// ---------------------------------------------------------------------------
 //  Public Class Members
 // ---------------------------------------------------------------------------
 
@@ -28,7 +34,17 @@ IO::IO():
     m_ledValue(true),
     m_watchdog(0U),
     m_int1Counter(0U),
+    m_int1PrevCounter(0U),
+    m_int1Missed(0U),
+    m_int1Observed(false),
+    m_int1Stalled(false),
     m_int2Counter(0U),
+    m_int2PrevCounter(0U),
+    m_int2Missed(0U),
+    m_int2Observed(false),
+    m_int2Stalled(false),
+    m_checkInterrupts(false),
+    m_rfResetPending(false),
     m_rxFrequency(DEFAULT_FREQUENCY),
     m_txFrequency(DEFAULT_FREQUENCY),
     m_rfPower(0U),
@@ -112,6 +128,95 @@ void IO::process()
             setLEDInt(m_ledValue);
         }
         return;
+    }
+
+    // Check for stalled ADF7021 interrupts once per modem status poll.
+    if (m_checkInterrupts) {
+        m_checkInterrupts = false;
+
+        if (!serial.isCalState(m_modemState)) {
+            const uint16_t int1Counter = m_int1Counter;
+            if (int1Counter != m_int1PrevCounter) {
+                if (m_int1Stalled)
+                    DEBUG1("IO::process() ADF interrupt 1 resumed");
+
+                m_int1Observed = true;
+                m_int1Stalled = false;
+                m_int1PrevCounter = int1Counter;
+                m_int1Missed = 0U;
+            }
+            else if (m_int1Observed && !m_int1Stalled) {
+                if (m_int1Missed < UINT8_MAX)
+                    m_int1Missed++;
+
+                if (m_int1Missed >= INTERRUPT_MISSED_THRESHOLD) {
+                    m_int1Stalled = true;
+                    m_rfResetPending = true;
+                    DEBUG2("IO::process() ADF interrupt 1 stalled", m_int1Missed);
+                }
+            }
+
+#if defined(DUPLEX)
+            if (m_duplex) {
+                const uint16_t int2Counter = m_int2Counter;
+                if (int2Counter != m_int2PrevCounter) {
+                    if (m_int2Stalled)
+                        DEBUG1("IO::process() ADF interrupt 2 resumed");
+
+                    m_int2Observed = true;
+                    m_int2Stalled = false;
+                    m_int2PrevCounter = int2Counter;
+                    m_int2Missed = 0U;
+                }
+                else if (m_int2Observed && !m_int2Stalled) {
+                    if (m_int2Missed < UINT8_MAX)
+                        m_int2Missed++;
+
+                    if (m_int2Missed >= INTERRUPT_MISSED_THRESHOLD) {
+                        m_int2Stalled = true;
+                        DEBUG2("IO::process() ADF interrupt 2 stalled", m_int2Missed);
+                    }
+                }
+            }
+            else {
+                m_int2Observed = false;
+                m_int2Stalled = false;
+                m_int2PrevCounter = m_int2Counter;
+                m_int2Missed = 0U;
+            }
+#endif
+        }
+        else {
+            m_rfResetPending = false;
+            m_int1Observed = false;
+            m_int1Stalled = false;
+            m_int1PrevCounter = m_int1Counter;
+            m_int1Missed = 0U;
+            m_int2Observed = false;
+            m_int2Stalled = false;
+            m_int2PrevCounter = m_int2Counter;
+            m_int2Missed = 0U;
+        }
+    }
+
+    // Recover the RF interface once a confirmed primary ADF interrupt stall is
+    // observed. Defer recovery until transmission is inactive so queued samples
+    // and the transmit state are not invalidated by reconfiguration.
+    if (m_rfResetPending && !m_tx) {
+        m_rfResetPending = false;
+
+        DEBUG1("IO::process() resetting stalled ADF interface");
+
+        m_int1Observed = false;
+        m_int1Stalled = false;
+        m_int1PrevCounter = m_int1Counter;
+        m_int1Missed = 0U;
+        m_int2Observed = false;
+        m_int2Stalled = false;
+        m_int2PrevCounter = m_int2Counter;
+        m_int2Missed = 0U;
+
+        setMode(m_modemState);
     }
 
     // switch off the transmitter if needed
@@ -292,6 +397,7 @@ bool IO::hasRXOverflow()
 void IO::resetWatchdog()
 {
     m_watchdog = 0U;
+    m_checkInterrupts = true;
 }
 
 /* */

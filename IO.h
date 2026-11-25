@@ -297,7 +297,17 @@ private:
     volatile uint32_t m_watchdog;
 
     volatile uint16_t m_int1Counter;
+    volatile uint16_t m_int1PrevCounter;
+    volatile uint8_t m_int1Missed;
+    bool m_int1Observed;
+    bool m_int1Stalled;
     volatile uint16_t m_int2Counter;
+    volatile uint16_t m_int2PrevCounter;
+    volatile uint8_t m_int2Missed;
+    bool m_int2Observed;
+    bool m_int2Stalled;
+    bool m_checkInterrupts;
+    bool m_rfResetPending;
 
     uint32_t m_rxFrequency;
     uint32_t m_txFrequency;

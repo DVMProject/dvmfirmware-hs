@@ -6,11 +6,12 @@
  *
  *  Copyright (C) 2016,2017 Jonathan Naylor, G4KLX 
  *  Copyright (C) 2016,2017,2018 Andy Uribe, CA6JAU
- *  Copyright (C) 2021-2024 Bryan Biedenkapp, N2PLL
+ *  Copyright (C) 2021-2026 Bryan Biedenkapp, N2PLL
  *
  */
 #include "Globals.h"
 #include "p25/P25RX.h"
+#include "p25/P25NIDMatch.h"
 #include "Utils.h"
 
 using namespace p25;
@@ -18,6 +19,9 @@ using namespace p25;
 // ---------------------------------------------------------------------------
 //  Constants
 // ---------------------------------------------------------------------------
+
+// the NID is checked once all 64 NID bits and the status symbol inside them have arrived
+const uint16_t P25_NID_CHECK_PTR = P25_SYNC_LENGTH_BITS + P25_NID_RX_LENGTH_BITS + 1U;
 
 const uint8_t MAX_SYNC_BITS_START_ERRS = 2U;
 const uint8_t MAX_SYNC_BITS_ERRS = 4U;
@@ -124,7 +128,7 @@ void P25RX::setNAC(uint16_t nac)
 void P25RX::processBit(bool bit)
 {
     // process NID
-    if (m_dataPtr == P25_SYNC_LENGTH_BITS + P25_NID_LENGTH_BITS + 1) {
+    if (m_dataPtr == P25_NID_CHECK_PTR) {
         DEBUG3("P25RX::processBit() dataPtr/endPtr", m_dataPtr, m_endPtr);
 
         if (!decodeNid()) {
@@ -225,7 +229,7 @@ void P25RX::processVoice(bool bit)
     }
 
     // process NID
-    if (m_dataPtr == P25_SYNC_LENGTH_BITS + P25_NID_LENGTH_BITS + 1) {
+    if (m_dataPtr == P25_NID_CHECK_PTR) {
         DEBUG3("P25RX::processVoice() dataPtr/endPtr", m_dataPtr, m_endPtr);
 
         if (!decodeNid()) {
@@ -319,7 +323,7 @@ void P25RX::processData(bool bit)
     }
 
     // process NID
-    if (m_dataPtr == P25_SYNC_LENGTH_BITS + P25_NID_LENGTH_BITS + 1) {
+    if (m_dataPtr == P25_NID_CHECK_PTR) {
         DEBUG3("P25RX::processData() dataPtr/pduEndPtr", m_dataPtr, m_pduEndPtr);
 
         if (!decodeNid()) {
@@ -425,9 +429,8 @@ bool P25RX::correlateSync()
 
 bool P25RX::decodeNid()
 {
-    uint8_t nid[P25_NID_LENGTH_BYTES];
-    for (int i = 6U; i < 8U; i++)
-        nid[i - 6U] = m_buffer[i];
+    // m_buffer holds the frame from bit 0; the NID (with its status symbol) starts at byte 6
+    const uint8_t* nid = m_buffer + (P25_SYNC_LENGTH_BITS / 8U);
 
     if (m_nac == 0xF7EU) {
         m_duid = nid[1U] & 0x0FU;
@@ -435,6 +438,15 @@ bool P25RX::decodeNid()
         return true;
     }
 
+    // error-correct the NID against the codewords that carry our NAC
+    uint8_t duid = 0U, errs = 0U;
+    if (nidMatch(nid, m_nac, duid, errs)) {
+        m_duid = duid;
+        DEBUG3("P25RX::decodeNid() DUID for xDU, NID errs", m_duid, errs);
+        return true;
+    }
+
+    // beyond correction; still accept an exact NAC as before
     uint16_t nac = (nid[0U] << 4) | ((nid[1U] & 0xF0U) >> 4);
     if (nac == m_nac) {
         m_duid = nid[1U] & 0x0FU;
